@@ -1,0 +1,17 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/
+logs/
+screenshots/
+*.db
+*.db-*
+*.sqlite*
+.env
+.env.*
+!.env.example
+*.pid
+tools/jsbuild/node_modules/
+.DS_Store

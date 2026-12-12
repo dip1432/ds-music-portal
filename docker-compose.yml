@@ -1,0 +1,16 @@
+# docker compose up --build      then open http://localhost:8090
+services:
+  portal:
+    build: .
+    ports:
+      - "8090:8090"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DSP_DATA_DIR: /data
+    volumes:
+      - portal-data:/data
+    restart: unless-stopped
+volumes:
+  portal-data:

@@ -1,0 +1,15 @@
+{
+  "name": "jsbuild",
+  "version": "1.0.0",
+  "description": "Builds the dashboard JavaScript bundles with esbuild.",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "Dip Pramanik",
+  "license": "MIT",
+  "dependencies": {
+    "esbuild": "^0.24.2"
+  }
+}
