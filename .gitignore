@@ -15,3 +15,5 @@ screenshots/
 *.pid
 tools/jsbuild/node_modules/
 .DS_Store
+!docs/screenshots/
+!docs/screenshots/*.svg

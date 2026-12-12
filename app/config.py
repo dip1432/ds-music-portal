@@ -3,6 +3,7 @@
 Never write client secrets, passwords or tokens into source files.
 """
 import os
+import re
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -13,6 +14,33 @@ DB_PATH = Path(os.environ.get("DSP_DB_PATH", DATA_DIR / "portal.db"))
 BRAND = os.environ.get("BRAND_NAME", "Your Distribution Co.")
 DEFAULT_LANGUAGE = os.environ.get("DSP_DEFAULT_LANGUAGE", "en")
 PUBLIC_BASE_URL = os.environ.get("DSP_PUBLIC_BASE_URL", "http://127.0.0.1:8090")
+PUBLIC_BASE_URL_SET = "DSP_PUBLIC_BASE_URL" in os.environ
+
+# ---- Separate admin / artist addresses (optional) ------------------------
+# Leave both empty for the classic single-domain setup. Set both to run e.g.
+# artists on app.example.com and the admin panel on admin.example.com from the
+# same server: each account type can then only sign in on its own address,
+# sessions stay on that address, and public smart links keep working anywhere.
+# Comma-separated lists are allowed (aliases); scheme/port in values are ignored.
+def _host_list(env_name):
+    out = []
+    for h in os.environ.get(env_name, "").split(","):
+        h = re.sub(r"^https?://", "", h.strip().lower()).split("/")[0].split(":")[0].rstrip(".")
+        if h and h not in out:
+            out.append(h)
+    return tuple(out)
+
+
+APP_HOSTS = _host_list("DSP_APP_HOST")      # artist / user dashboard address(es)
+ADMIN_HOSTS = _host_list("DSP_ADMIN_HOST")  # admin dashboard address(es)
+HOST_SEPARATION = bool(APP_HOSTS or ADMIN_HOSTS)
+
+
+def base_url_for(role=None):
+    """Public base URL for links sent to an account of this role (setup/reset
+    emails, dashboard links). Falls back to DSP_PUBLIC_BASE_URL."""
+    hosts = ADMIN_HOSTS if role == "admin" else APP_HOSTS if role else ()
+    return f"https://{hosts[0]}" if hosts else PUBLIC_BASE_URL.rstrip("/")
 
 # ---- Distribution partner connection ---------------------------------------
 # Mode: "mock" (default, sample data) | "sandbox" | "production".

@@ -1656,3 +1656,58 @@ def test_73_country_and_international_bank(c):
                                                           "bank_account": "DE89370400440532013000", "bank_swift": "x"}).status_code == 422
     assert c.put("/api/wallet/details", headers=a, json={"preferred": "bank", "bank_holder": "Riya Sen", "bank_country": "IN",
                                                           "bank_account": "12345678", "bank_ifsc": "SBIN0001234"}).status_code == 200
+
+
+def test_74_separate_admin_and_artist_hosts(c):
+    """DSP_APP_HOST / DSP_ADMIN_HOST: each account type only on its own address."""
+    from app import config
+    old = (config.APP_HOSTS, config.ADMIN_HOSTS, config.HOST_SEPARATION)
+    config.APP_HOSTS, config.ADMIN_HOSTS, config.HOST_SEPARATION = \
+        ("app.example.test",), ("admin.example.test",), True
+    try:
+        app_h, adm_h = {"Host": "app.example.test"}, {"Host": "admin.example.test"}
+        # sign-in is refused on the other side's address, allowed on its own
+        assert c.post("/api/auth/login", headers=app_h,
+                      json={"email": "admin@example.com", "password": "Test-Admin-Pass-1"}).status_code == 403
+        r = c.post("/api/auth/login", headers=adm_h,
+                   json={"email": "admin@example.com", "password": "Test-Admin-Pass-1", "want_token": True})
+        assert r.status_code == 200, r.text
+        adm_tok = r.json()["token"]
+        c.cookies.clear()
+        r = c.post("/api/users", headers={**adm_h, **H(adm_tok)},
+                   json=dict(email="host-test@t.com", name="Host Test", artist_name="Host Test",
+                             password="Host-Test-Pass-1", admin_cut_pct=20))
+        assert r.status_code == 201, r.text
+        assert c.post("/api/auth/login", headers=adm_h,
+                      json={"email": "host-test@t.com", "password": "Host-Test-Pass-1"}).status_code == 403
+        r = c.post("/api/auth/login", headers=app_h,
+                   json={"email": "host-test@t.com", "password": "Host-Test-Pass-1", "want_token": True})
+        assert r.status_code == 200, r.text
+        S["host_artist"] = r.json()["token"]
+        c.cookies.clear()
+        # an existing session/API token is refused on the wrong address too
+        assert c.get("/api/me", headers={**app_h, **H(adm_tok)}).status_code == 403
+        assert c.get("/api/me", headers={**adm_h, **H(adm_tok)}).status_code == 200
+        assert c.get("/api/me", headers={**app_h, **H(S["host_artist"])}).status_code == 200
+        assert c.get("/api/me", headers={**adm_h, **H(S["host_artist"])}).status_code == 403
+        # bare/other address: dashboards closed, root sends visitors to the artist address
+        assert c.get("/api/me", headers={"Host": "example.test", **H(S["host_artist"])}).status_code == 404
+        r = c.get("/", headers={"Host": "example.test"}, follow_redirects=False)
+        assert r.status_code == 302 and r.headers["location"] == "http://app.example.test/"
+        assert c.get("/api/health", headers={"Host": "example.test"}).status_code == 200
+        # signed-in visitor on the wrong address is redirected to their own
+        c.cookies.clear()
+        assert c.post("/api/auth/login", headers=adm_h,
+                      json={"email": "admin@example.com", "password": "Test-Admin-Pass-1"}).status_code == 200
+        r = c.get("/", headers=app_h, follow_redirects=False)
+        assert r.status_code == 302 and r.headers["location"] == "http://admin.example.test/"
+        assert c.get("/", headers=adm_h, follow_redirects=False).status_code == 200
+        c.cookies.clear()
+        # emailed/setup links point at the recipient's own address
+        assert config.base_url_for("admin") == "https://admin.example.test"
+        assert config.base_url_for("user") == "https://app.example.test"
+    finally:
+        config.APP_HOSTS, config.ADMIN_HOSTS, config.HOST_SEPARATION = old
+        c.cookies.clear()
+    # separation off again: classic single-domain behaviour
+    assert c.get("/api/me", headers=H(S["admin"])).status_code == 200

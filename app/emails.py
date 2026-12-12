@@ -98,14 +98,16 @@ def mail_status():
             "mode": "live" if config.MAIL_ENABLED else "dry_run"}
 
 
-def _link(path):
-    return config.PUBLIC_BASE_URL.rstrip("/") + path
+def _link(path, role=None):
+    # Dashboard links in email go to the recipient's own address when
+    # separate admin/artist addresses are configured.
+    return config.base_url_for(role) + path
 
 
-def render(subject, text, cta_label=None, cta_path=None, footer_note=None):
+def render(subject, text, cta_label=None, cta_path=None, footer_note=None, role=None):
     """(plain text, html) for one email, in the company's branding."""
     b = branding.get()
-    cta = _link(cta_path) if cta_path else None
+    cta = _link(cta_path, role) if cta_path else None
     plain = text.strip() + "\n"
     if cta:
         plain += f"\n{cta_label or 'Open'}: {cta}\n"
@@ -147,7 +149,7 @@ def send(user_id, kind, subject, text, cta_label=None, cta_path=None, force=Fals
     b = branding.get()
     subj = f"{subject} — {b['name']}"[:200]
     note = None if CATEGORIES.get(kind, ("", "", True))[2] else PREFS_NOTE
-    plain, body_html = render(subject, text, cta_label, cta_path, note)
+    plain, body_html = render(subject, text, cta_label, cta_path, note, role=u["role"])
     return _deliver(u["email"], subj, plain, body_html, user_id=u["id"], kind=kind)
 
 

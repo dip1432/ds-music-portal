@@ -18,18 +18,41 @@ Created and maintained by **Dip Pramanik**.
 
 ---
 
+## Screenshots
+
+Demo data shown; the name and logo are whatever you set in **Settings → Branding**.
+
+**Admin dashboard** — revenue, artist splits, review queue and everything that needs your attention:
+
+![Admin dashboard](docs/screenshots/admin-dashboard.svg)
+
+**Artist dashboard ("Artist Studio")** — balance, release tracker, streams and earnings:
+
+![Artist dashboard](docs/screenshots/artist-dashboard.svg)
+
+**Artist dashboard on a phone** and a public **smart link** page for a release:
+
+<p>
+  <img src="docs/screenshots/artist-mobile.svg" alt="Artist dashboard on a phone" width="300">
+  <img src="docs/screenshots/smart-link.svg" alt="Smart link page" width="300">
+</p>
+
+---
+
 ## Contents
-1. [Features](#features)
-2. [Quick start](#quick-start)
-3. [Configuration](#configuration)
-4. [White-label branding](#white-label-branding)
-5. [Connecting Too Lost](#connecting-too-lost)
-6. [Email (SMTP) setup](#email-smtp-setup)
-7. [Languages](#languages)
-8. [Architecture](#architecture)
-9. [Limitations of the Too Lost API](#limitations-of-the-too-lost-api)
-10. [Development](#development)
-11. [Security](#security) · [Contributing](#contributing) · [License](#license)
+1. [Screenshots](#screenshots)
+2. [Features](#features)
+3. [Quick start](#quick-start)
+4. [Configuration](#configuration)
+5. [Separate admin and artist addresses](#separate-admin-and-artist-addresses-optional)
+6. [White-label branding](#white-label-branding)
+7. [Connecting Too Lost](#connecting-too-lost)
+8. [Email (SMTP) setup](#email-smtp-setup)
+9. [Languages](#languages)
+10. [Architecture](#architecture)
+11. [Limitations of the Too Lost API](#limitations-of-the-too-lost-api)
+12. [Development](#development)
+13. [Security](#security) · [Contributing](#contributing) · [License](#license)
 
 ---
 
@@ -126,9 +149,72 @@ The most important ones:
 | `DSP_MAIL_ENABLED`, `DSP_SMTP_*`, `DSP_SUPPORT_FROM` | Outgoing email |
 | `DSP_DEFAULT_LANGUAGE` | Default UI language |
 | `DSP_SECURE_COOKIES=1` | Required in production behind HTTPS |
+| `DSP_APP_HOST`, `DSP_ADMIN_HOST` | Optional separate artist / admin addresses (see below) |
 
 For production put the app behind a reverse proxy with HTTPS (Caddy, nginx, Traefik), set
 `DSP_SECURE_COOKIES=1`, back up `DSP_DATA_DIR` and keep `.env` readable only by the service user.
+
+---
+
+## Separate admin and artist addresses (optional)
+
+By default everyone signs in on the same address. If you prefer, artists and the admin can have
+**separate links** on the same server — for example artists on `app.example.com` and the admin panel on
+`admin.example.com` (subdomains, or two completely different domains):
+
+```bash
+DSP_APP_HOST=app.example.com
+DSP_ADMIN_HOST=admin.example.com
+DSP_PUBLIC_BASE_URL=https://app.example.com
+DSP_SECURE_COOKIES=1
+DSP_TRUST_PROXY=1
+```
+
+With both set:
+
+- Artist accounts can **only sign in on the artist address**, the admin **only on the admin address** —
+  wrong-address sign-ins and sessions are refused, and a signed-in visitor who opens the wrong address
+  is redirected to their own.
+- Sessions/cookies stay on their own address, so the two sides are fully separate in the browser.
+- Public **smart-link pages** (`/l/<slug>`) keep working on every address and always use the artist address.
+- Setup / password-reset emails link each person to **their own** address.
+- Any other address pointing at the server (e.g. the bare `example.com`) only serves public pages and
+  sends dashboard visitors to the artist address.
+- Leave both empty for the classic single-domain setup. Comma-separated aliases are allowed
+  (`DSP_APP_HOST=app.example.com,www.example.com`).
+
+**DNS:** point both names at your server (two `A`/`AAAA` records, or `CNAME`s to your main host).
+
+**Caddy** (automatic HTTPS) — both names proxy to the same app:
+
+```caddyfile
+app.example.com, admin.example.com {
+    reverse_proxy 127.0.0.1:8090
+}
+```
+
+**nginx:**
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name app.example.com admin.example.com;
+    # ssl_certificate ...; ssl_certificate_key ...;
+    client_max_body_size 700m;   # audio uploads
+    location / {
+        proxy_pass http://127.0.0.1:8090;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+```
+
+Keep `DSP_TRUST_PROXY=1` only when the proxy runs on the same machine as the app, so forwarded headers
+from the open internet are never trusted. If you use the Too Lost connection, register the OAuth redirect
+URI on the **admin** address (`https://admin.example.com/auth/partner/callback`) and set
+`DIST_REDIRECT_URI` to match.
 
 ---
 

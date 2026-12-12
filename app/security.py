@@ -149,6 +149,42 @@ def _user_from_token(token: str):
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 
 
+def request_host(request: Request) -> str:
+    """Hostname the visitor used (no port). X-Forwarded-Host is honoured only
+    behind a trusted local reverse proxy (DSP_TRUST_PROXY=1)."""
+    raw = ""
+    client = request.client.host if request.client else ""
+    if config.TRUST_PROXY and client in ("127.0.0.1", "::1"):
+        raw = request.headers.get("x-forwarded-host", "").split(",")[0]
+    raw = raw or request.headers.get("host", "")
+    return raw.strip().lower().split(":")[0].rstrip(".")
+
+
+def role_allowed_on_host(role: str, host: str) -> bool:
+    """With DSP_APP_HOST / DSP_ADMIN_HOST set, each account type only works on
+    its own address. An address listed for both, or no separation configured,
+    allows everyone (classic single-domain behaviour)."""
+    if not config.HOST_SEPARATION:
+        return True
+    if host in config.ADMIN_HOSTS and host in config.APP_HOSTS:
+        return True
+    if host in config.ADMIN_HOSTS:
+        return role == "admin"
+    if host in config.APP_HOSTS:
+        return role != "admin"
+    # Some other address (e.g. the bare domain): a role whose address is
+    # configured must use it; a role without one may sign in anywhere else.
+    return not config.ADMIN_HOSTS if role == "admin" else not config.APP_HOSTS
+
+
+def home_host(role: str):
+    hosts = config.ADMIN_HOSTS if role == "admin" else config.APP_HOSTS
+    return hosts[0] if hosts else None
+
+
+WRONG_HOST_MSG = "This account signs in on a different address. Please use your own dashboard link."
+
+
 def current_user(request: Request, authorization: str = Header(default=""), x_api_key: str = Header(default="")):
     from_cookie = False
     if x_api_key:
@@ -169,6 +205,8 @@ def current_user(request: Request, authorization: str = Header(default=""), x_ap
             raise HTTPException(403, "Security check failed. Reload the page and try again.")
     if user["status"] != "active":
         raise HTTPException(403, "Account disabled")
+    if request.url.path != "/api/auth/logout" and not role_allowed_on_host(user["role"], request_host(request)):
+        raise HTTPException(403, WRONG_HOST_MSG)
     user.pop("password_hash", None)
     user.pop("_csrf", None)
     request.state.dsp_role = user["role"]  # lets the response filter strip admin-only fields for artist accounts

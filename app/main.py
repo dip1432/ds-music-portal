@@ -23,9 +23,10 @@ from pydantic import BaseModel, Field
 
 from . import branding, config, db, distributor, emails, i18n, matcher, profiles, smartlinks, vault
 from . import validation as V
-from .security import (admin_user, burn_time, clear_session_cookies, current_user, end_session, hash_password,
-                       login_locked, needs_rehash, new_api_key, new_session, password_problems, record_login,
-                       session_csrf, set_session_cookies, verify_password)
+from .security import (WRONG_HOST_MSG, admin_user, burn_time, clear_session_cookies, current_user, end_session,
+                       hash_password, home_host, login_locked, needs_rehash, new_api_key, new_session,
+                       password_problems, record_login, request_host, role_allowed_on_host, session_csrf,
+                       set_session_cookies, verify_password)
 from .security import _h as token_hash
 
 TAGS = [
@@ -64,12 +65,46 @@ CSP_DOCS = ("default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.j
             "object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 
 
+def _host_gate(request: Request):
+    """Separate admin/artist addresses (DSP_APP_HOST / DSP_ADMIN_HOST).
+
+    Public pages (smart links, branding, static assets, health) work on every
+    address. With both addresses configured, any other address only serves
+    those public pages and sends dashboard visitors to the artist address.
+    A signed-in visitor on the wrong address is redirected home; the API
+    itself refuses wrong-address sessions in current_user/login.
+    """
+    path, host = request.url.path, request_host(request)
+    if path.startswith(("/l/", "/static/", "/brand/", "/api/i18n/")) or \
+            path in ("/healthz", "/api/health", "/api/branding", "/favicon.ico"):
+        return None
+    proto = request.headers.get("x-forwarded-proto", "") if config.TRUST_PROXY else ""
+    scheme = "https" if proto == "https" or request.url.scheme == "https" or config.FORCE_SECURE_COOKIES else "http"
+    if config.APP_HOSTS and config.ADMIN_HOSTS and \
+            host not in config.APP_HOSTS and host not in config.ADMIN_HOSTS:
+        if path == "/" and request.method == "GET":
+            return RedirectResponse(f"{scheme}://{config.APP_HOSTS[0]}/", status_code=302)
+        return JSONResponse({"detail": "Not found"}, status_code=404)
+    if path == "/" and request.method == "GET":
+        tok = request.cookies.get("dsp_session", "")
+        if tok:
+            row = db.q1("SELECT u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?",
+                        (token_hash(tok),))
+            if row and not role_allowed_on_host(row["role"], host) and home_host(row["role"]):
+                return RedirectResponse(f"{scheme}://{home_host(row['role'])}/", status_code=302)
+    return None
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     cl = request.headers.get("content-length")
     limit = (config.MAX_AUDIO_MB + 1) * 1024 * 1024
     if cl and cl.isdigit() and int(cl) > limit:
         return JSONResponse({"detail": "File too large"}, status_code=413)
+    if config.HOST_SEPARATION:
+        gate = _host_gate(request)
+        if gate is not None:
+            return gate
     resp = await call_next(request)
     path = request.url.path
     if path.startswith("/api/") and getattr(request.state, "dsp_role", None) == "user" and \
@@ -348,6 +383,8 @@ def login(body: LoginIn, request: Request, response: Response):
         raise HTTPException(401, "Wrong email or password")
     if u["status"] != "active":
         raise HTTPException(403, "Account disabled — contact support")
+    if not role_allowed_on_host(u["role"], request_host(request)):
+        raise HTTPException(403, WRONG_HOST_MSG)
     record_login(email, ip, True)
     if needs_rehash(u["password_hash"]):
         db.ex("UPDATE users SET password_hash=? WHERE id=?", (hash_password(body.password), u["id"]))
@@ -1951,11 +1988,12 @@ def _setup_row(tok):
 @app.post("/api/users/{uid}/setup-link", tags=["users"], status_code=201,
           summary="Admin: one-time link (24 h) that lets the person set their own password")
 def admin_setup_link(uid: int, admin=Depends(admin_user)):
-    if not db.q1("SELECT id FROM users WHERE id=?", (uid,)):
+    target = db.q1("SELECT role FROM users WHERE id=?", (uid,))
+    if not target:
         raise HTTPException(404, "User not found")
     tok, exp = mint_setup_token(uid, 24, admin["id"])
     db.audit(admin["id"], "setup_link", str(uid))
-    return {"url": f"{config.PUBLIC_BASE_URL}/#/setup?token={tok}", "expires_at_utc": exp.isoformat() + "Z"}
+    return {"url": f"{config.base_url_for(target['role'])}/#/setup?token={tok}", "expires_at_utc": exp.isoformat() + "Z"}
 
 
 @app.post("/api/auth/setup/check", tags=["auth"], summary="Check a password-setup link")
@@ -1969,6 +2007,12 @@ def setup_password(body: SetupIn, request: Request, response: Response):
     errs = password_problems(body.password)
     if errs:
         raise HTTPException(422, {"errors": errs})
+    # Wrong address: refuse before consuming the one-time link, so the same
+    # link still works when opened on the account's own dashboard address.
+    _r = _setup_row(body.token)
+    _role = (db.q1("SELECT role FROM users WHERE id=?", (_r["user_id"],)) or {}).get("role", "user")
+    if not role_allowed_on_host(_role, request_host(request)):
+        raise HTTPException(403, WRONG_HOST_MSG)
     with db.tx():
         r = _setup_row(body.token)
         n = db.ex_count("UPDATE setup_tokens SET used_at=datetime('now') WHERE token_hash=? AND used_at IS NULL",
@@ -2972,6 +3016,9 @@ class SmartLinkIn(BaseModel):
 
 
 def _public_base(request: Request):
+    # Smart links live on the artist/public address, never the admin address.
+    if config.APP_HOSTS:
+        return config.PUBLIC_BASE_URL.rstrip("/") if config.PUBLIC_BASE_URL_SET else f"https://{config.APP_HOSTS[0]}"
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
     if not re.fullmatch(r"[A-Za-z0-9.\-]+(:\d+)?", host):
         return config.PUBLIC_BASE_URL.rstrip("/")

@@ -3,6 +3,15 @@
 All notable changes are listed here, newest first. Every update to the portal is published as one commit
 with a matching entry.
 
+## [Unreleased]
+
+### Added
+- Demo screenshots in the README: admin dashboard, artist dashboard, artist phone view and a smart link page.
+- Optional separate admin / artist addresses (`DSP_ADMIN_HOST` / `DSP_APP_HOST`): run artists on e.g.
+  `app.example.com` and the admin panel on `admin.example.com` from one server. Wrong-address sign-ins and
+  sessions are refused, signed-in visitors are redirected to their own address, setup/reset emails link to
+  the right address, and public smart links keep working everywhere. Off by default (single domain).
+
 ## [1.0.0] — 2026-12-13
 First public release.
 
